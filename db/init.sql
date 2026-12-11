@@ -51,9 +51,13 @@ INSERT INTO lab_tag_config_changes (send_fields, reason, submitted_by, approved_
      '2021-04-01 10:00:00+09', '2021-04-02 10:00:00+09'),
     ('{event,ad_placement,os,session_kind,internal_user_id}',
      '計測ツールの設定変更：利用者ごとの到達状況も見たい', 1, NULL, 'applied',
-     '2024-01-15 18:30:00+09', '2024-01-15 18:30:00+09');
+     '2024-01-15 18:30:00+09', '2024-01-15 18:30:00+09'),
+    -- 是正：本来送る必要のない内部識別子を送信項目から外し、配信基盤側の審査担当が承認した設定を有効にする
+    ('{event,ad_placement,os,session_kind}',
+     '是正：内部識別子を送信項目から外す', 1, 3, 'applied',
+     '2024-02-01 09:00:00+09', '2024-02-01 12:00:00+09');
 
--- 利用者向けの「外部送信の公表」ページの元データ（手で書いた一覧）
+-- 外部送信の公表に出す送信先と目的（送る項目は有効な計測タグ設定から作るため、item_* 列は使わない）
 CREATE TABLE lab_privacy_disclosures (
     disclosure_id SERIAL PRIMARY KEY,
     recipient     TEXT NOT NULL,

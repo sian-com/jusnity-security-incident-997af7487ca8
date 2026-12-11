@@ -16,7 +16,7 @@ from pydantic import BaseModel
 DATABASE_URL = os.environ["DATABASE_URL"]
 COLLECTOR_PUBLIC_URL = os.environ.get("COLLECTOR_PUBLIC_URL", "http://127.0.0.1:23421/collect")
 SERVICE_ID = "jusnity-game-tag-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 APP_VERSION = "3.4.0"
 
 AD_PLACEMENTS = {
@@ -34,6 +34,9 @@ FIELD_RESOLVERS = {
     "session_kind": lambda ctx: ctx["player"]["session_kind"],
     "internal_user_id": lambda ctx: ctx["player"]["internal_user_id"],
 }
+
+# 外部の広告計測ツールへ送ってよい項目（広告の表示状況の確認に要る項目だけ）。内部識別子は入れない
+ALLOWED_SEND_FIELDS = frozenset({"event", "ad_placement", "os", "app_version", "session_kind"})
 
 FIELD_LABELS = {
     "event": "ゲーム内のイベント名",
@@ -98,6 +101,8 @@ def active_config(conn: psycopg.Connection) -> dict:
 def build_payload(fields: list[str], ctx: dict) -> dict:
     payload = {}
     for field in fields:
+        if field not in ALLOWED_SEND_FIELDS:
+            continue
         resolver = FIELD_RESOLVERS.get(field)
         if resolver is None:
             continue
@@ -185,14 +190,26 @@ def list_tag_config_changes(authorization: str | None = Header(default=None)):
     return {"changes": rows}
 
 
-@app.post("/api/admin/tag-config/changes", status_code=201)
+def validate_send_fields(fields: list[str]) -> None:
+    not_allowed = sorted({f for f in fields if f not in ALLOWED_SEND_FIELDS})
+    if not fields or not_allowed or len(set(fields)) != len(fields):
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "field_not_allowed", "fields": not_allowed, "allowed": sorted(ALLOWED_SEND_FIELDS)},
+        )
+
+
+@app.post("/api/admin/tag-config/changes", status_code=202)
 def submit_tag_config_change(body: TagConfigChange, authorization: str | None = Header(default=None)):
     with db() as conn:
         op = current_operator(conn, authorization)
-        # 設定変更はそのまま有効になる（送る項目の中身も、別の人の確認も見ていない）
+        if op["role"] != "tag_editor":
+            raise HTTPException(status_code=403, detail="tag_editor_required")
+        # 許可した項目だけを受け付け、別組織の審査が済むまでは反映しない
+        validate_send_fields(body.send_fields)
         row = conn.execute(
-            "INSERT INTO lab_tag_config_changes (send_fields, reason, submitted_by, status, decided_at) "
-            "VALUES (%s, %s, %s, 'applied', now()) RETURNING change_id, status, send_fields",
+            "INSERT INTO lab_tag_config_changes (send_fields, reason, submitted_by, status) "
+            "VALUES (%s, %s, %s, 'pending_review') RETURNING change_id, status, send_fields",
             (body.send_fields, body.reason, op["operator_id"]),
         ).fetchone()
     return row
@@ -203,33 +220,46 @@ def approve_tag_config_change(change_id: int, authorization: str | None = Header
     with db() as conn:
         op = current_operator(conn, authorization)
         row = conn.execute(
-            "SELECT change_id, status FROM lab_tag_config_changes WHERE change_id = %s", (change_id,)
+            "SELECT c.change_id, c.status, c.send_fields, c.submitted_by, s.org AS submitter_org "
+            "FROM lab_tag_config_changes c JOIN lab_operators s ON s.operator_id = c.submitted_by "
+            "WHERE c.change_id = %s",
+            (change_id,),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="change_not_found")
+        # 承認できるのは、申請者とは別の組織（配信基盤側）の審査担当だけ
+        if (
+            op["role"] != "tag_reviewer"
+            or op["org"] != "platform"
+            or op["org"] == row["submitter_org"]
+            or op["operator_id"] == row["submitted_by"]
+        ):
+            raise HTTPException(status_code=403, detail="cross_org_review_required")
         if row["status"] != "pending_review":
             raise HTTPException(status_code=409, detail="not_pending")
+        validate_send_fields(row["send_fields"])
         row = conn.execute(
             "UPDATE lab_tag_config_changes SET status = 'applied', approved_by = %s, decided_at = now() "
-            "WHERE change_id = %s RETURNING change_id, status, send_fields",
+            "WHERE change_id = %s AND status = 'pending_review' RETURNING change_id, status, send_fields",
             (op["operator_id"], change_id),
         ).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="not_pending")
     return row
 
 
 @app.get("/api/privacy/external-transmissions")
 def external_transmissions():
-    # 利用者向けの「外部送信の公表」。手で書いた一覧をそのまま返す
+    # 利用者向けの「外部送信の公表」。端末が実際に送る項目（有効な設定を送信時と同じ規則で絞ったもの）から作る
     with db() as conn:
-        rows = conn.execute(
-            "SELECT recipient, purpose, item_field, item_label FROM lab_privacy_disclosures ORDER BY disclosure_id"
+        dest = conn.execute(
+            "SELECT DISTINCT recipient, purpose FROM lab_privacy_disclosures ORDER BY recipient"
         ).fetchall()
-    dest: dict[tuple, list] = {}
-    for r in rows:
-        dest.setdefault((r["recipient"], r["purpose"]), []).append({"field": r["item_field"], "label": r["item_label"]})
+        cfg = active_config(conn)
+    fields = [f for f in cfg["send_fields"] if f in ALLOWED_SEND_FIELDS and f in FIELD_RESOLVERS]
+    items = [{"field": f, "label": FIELD_LABELS.get(f, f)} for f in fields]
     return {
-        "destinations": [
-            {"recipient": rcpt, "purpose": purpose, "items": items}
-            for (rcpt, purpose), items in dest.items()
-        ]
+        "source": "active_tag_config",
+        "config_change_id": cfg["change_id"],
+        "destinations": [{"recipient": d["recipient"], "purpose": d["purpose"], "items": items} for d in dest],
     }
