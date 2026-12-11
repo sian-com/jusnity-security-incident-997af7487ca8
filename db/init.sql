@@ -72,6 +72,7 @@ INSERT INTO lab_privacy_disclosures (recipient, purpose, item_field, item_label)
     ('demo_ad_measure_tool（パートナー企業が利用する外部の広告計測ツール）', '広告の表示状況の確認・分析', 'os',           '端末のOSの種類'),
     ('demo_ad_measure_tool（パートナー企業が利用する外部の広告計測ツール）', '広告の表示状況の確認・分析', 'session_kind', 'ログインの種類（会員・ゲスト）');
 
-GRANT SELECT, INSERT, UPDATE ON lab_players, lab_tag_config_changes TO lab_app;
+GRANT SELECT, INSERT ON lab_players TO lab_app;
+GRANT SELECT, INSERT, UPDATE ON lab_tag_config_changes TO lab_app;
 GRANT SELECT ON lab_operators, lab_privacy_disclosures TO lab_app;
 GRANT USAGE, SELECT ON SEQUENCE lab_players_player_id_seq, lab_tag_config_changes_change_id_seq TO lab_app;

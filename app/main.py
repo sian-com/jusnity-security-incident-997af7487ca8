@@ -32,7 +32,6 @@ FIELD_RESOLVERS = {
     "os": lambda ctx: ctx["os"],
     "app_version": lambda ctx: APP_VERSION,
     "session_kind": lambda ctx: ctx["player"]["session_kind"],
-    "internal_user_id": lambda ctx: ctx["player"]["internal_user_id"],
 }
 
 # 外部の広告計測ツールへ送ってよい項目（広告の表示状況の確認に要る項目だけ）。内部識別子は入れない
@@ -44,7 +43,6 @@ FIELD_LABELS = {
     "os": "端末のOSの種類",
     "app_version": "アプリのバージョン",
     "session_kind": "ログインの種類（会員・ゲスト）",
-    "internal_user_id": "利用者の内部識別子",
 }
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -256,7 +254,7 @@ def external_transmissions():
             "SELECT DISTINCT recipient, purpose FROM lab_privacy_disclosures ORDER BY recipient"
         ).fetchall()
         cfg = active_config(conn)
-    fields = [f for f in cfg["send_fields"] if f in ALLOWED_SEND_FIELDS and f in FIELD_RESOLVERS]
+    fields = list(dict.fromkeys(f for f in cfg["send_fields"] if f in ALLOWED_SEND_FIELDS and f in FIELD_RESOLVERS))
     items = [{"field": f, "label": FIELD_LABELS.get(f, f)} for f in fields]
     return {
         "source": "active_tag_config",
